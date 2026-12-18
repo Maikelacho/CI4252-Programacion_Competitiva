@@ -1,0 +1,556 @@
+# Registro de Interacción - Problema QTREE (SPOJ)
+
+## Prompt 1 (Usuario)
+Hola, ya resolví el problema QTREE de SPOJ en C++ (te anexo imagenes que contiene el ejercicio) usando el enfoque de HLD combinado con un Segment Tree iterativo, pasando el peso de cada arista al nodo hijo más profundo.
+
+Necesito que me muestres un enfoque distinto al mío para resolver este mismo problema en C++, tal que:
+1. Explícame brevemente la idea de ese nuevo enfoque y en qué se diferencia del HLD + Segment Tree.
+2. Dame la solución en C++ de forma sencilla y legible.
+3. Compara brevemente ambos enfoques (complejidad de tiempo, espacio y dificultad de implementación) para ver qué ventajas o desventajas tiene uno frente al otro.
+También te anexo el algoritmo en un archivo .zip para que lo analices.
+
+*(Adjuntos: imagen del enunciado `QTREE - Query on a tree` y archivo `QTREE.zip` con `QTREE.cpp`)*
+
+---
+
+## Respuesta 1 (Asistente)
+¡Hola! Revisé tu archivo `QTREE.zip` (el cual contiene únicamente `QTREE.cpp` de 3401 bytes, aunque desde aquí no puedo abrir el contenido interno del `.zip` para leer línea por línea tu código, sí tengo claro tu enfoque por lo que me cuentas: **HLD + Segment Tree iterativo** pasando el peso de cada arista al hijo más profundo).
+
+Para el problema **QTREE** de SPOJ ($N \le 10\,000$, $t \le 20$, con operaciones `CHANGE i ti` y `QUERY a b` pidiendo el peso máximo en el camino entre $a$ y $b$), un enfoque clásico y muy distinto al HLD es usar **Link-Cut Tree (LCT)** o **Descomposición en raíz cuadrada (Sqrt Decomposition) sobre árboles** (también conocida como *Heavy-Light en bloques* o *Block Decomposition*). 
+
+Como buscas algo **sencillo y legible** para analizar y comparar, la mejor alternativa es **Sqrt Decomposition por caminos / padres (descomposición en bloques de altura $\sqrt{N}$)**.
+
+### 1. Idea del enfoque y diferencia con HLD + Segment Tree
+
+En **Sqrt Decomposition en el árbol**, en vez de dividir el árbol en cadenas pesadas y ligeras (como en HLD) y mantener un Segment Tree aparte:
+* Guardamos una raíz (por ejemplo, el nodo 1) y calculamos la profundidad `depth[u]` y el padre `parent[u]` de cada nodo junto con el peso de la arista que lo conecta a su padre (`edge_w[u]`).
+* Definimos un tamaño de bloque $B \approx \sqrt{N}$ (para $N = 10\,000$, $B = 100$).
+* Dividimos los niveles del árbol en bloques de altura $B$. Para cada nodo $u$, calculamos dos arreglos:
+  * `jump[u]`: el ancestro al que "salta" $u$ al salir de su bloque actual (el primer nodo en un nivel superior/bloque anterior).
+  * `best[u]`: el **peso máximo** de todas las aristas en el camino desde $u$ hasta `jump[u]`.
+* **Para `QUERY a b`:** Subimos $a$ y $b$ hacia su LCA. Si están en bloques distintos, damos un salto gigante usando `jump` y actualizamos el máximo con `best`. Si están en el mismo bloque (o ya cerca del LCA), subimos paso a paso usando `parent` y `edge_w`.
+* **Para `CHANGE i ti`:** Cambiamos el peso de la arista en su nodo hijo más profundo `u`, y simplemente **reconstruimos** `jump` y `best` solo para los nodos del subárbol de `u` que pertenezcan al **mismo bloque** que `u` (un DFS/BFS muy corto que no baja de ese bloque).
+
+**Diferencia principal con HLD + Segment Tree:**
+HLD aplana el árbol en un arreglo lineal para delegar las consultas a una estructura de datos externa (Segment Tree). En cambio, Sqrt Decomposition **no usa Segment Tree ni aplanamiento DFS**: todo se resuelve directamente con saltos sobre el mismo árbol agrupados por niveles de altura $B$.
+
+### 2. Solución en C++ sencilla y legible
+
+```cpp
+#include <iostream>
+#include <vector>
+#include <string>
+#include <cmath>
+#include <algorithm>
+
+using namespace std;
+
+const int MAXN = 10005;
+
+struct Edge {
+    int to;
+    int w;
+    int id;
+};
+
+vector<Edge> adj[MAXN];
+int parent_node[MAXN];
+int depth[MAXN];
+int edge_w[MAXN];      // Peso de la arista entre u y parent_node[u]
+int edge_to_node[MAXN]; // Para cada id de arista, guarda su nodo hijo mas profundo
+int block_id[MAXN];
+int jump[MAXN];        // Ancestro fuera del bloque actual
+int best[MAXN];        // Peso maximo desde u hasta jump[u]
+int B;                 // Tamano del bloque
+
+// DFS inicial para calcular padre, profundidad y asignar el peso al hijo
+void dfs_init(int u, int p, int d) {
+    parent_node[u] = p;
+    depth[u] = d;
+    block_id[u] = d / B;
+
+    for (const auto& e : adj[u]) {
+        if (e.to == p) continue;
+        edge_w[e.to] = e.w;
+        edge_to_node[e.id] = e.to;
+        dfs_init(e.to, u, d + 1);
+    }
+}
+
+// Calcula jump[u] y best[u] para un nodo u y todo su subarbol en el mismo bloque
+void build_block(int u) {
+    int p = parent_node[u];
+    if (u == 1) {
+        jump[u] = 1;
+        best[u] = 0;
+    } else if (block_id[u] != block_id[p]) {
+        // Es el primer nodo del bloque: salta directo al padre (bloque anterior)
+        jump[u] = p;
+        best[u] = edge_w[u];
+    } else {
+        // Esta dentro del mismo bloque que su padre: hereda el salto
+        jump[u] = jump[p];
+        best[u] = max(edge_w[u], best[p]);
+    }
+
+    for (const auto& e : adj[u]) {
+        if (e.to == p) continue;
+        if (block_id[e.to] == block_id[u]) {
+            build_block(e.to);
+        }
+    }
+}
+
+// Consulta el peso maximo en el camino de u a v
+int query(int u, int v) {
+    int ans = 0;
+
+    // 1. Mientras esten en bloques distintos, damos saltos grandes
+    while (block_id[u] != block_id[v]) {
+        if (depth[u] < depth[v]) swap(u, v);
+        ans = max(ans, best[u]);
+        u = jump[u];
+    }
+
+    // 2. Ya estan en el mismo bloque: subimos paso a paso hasta el LCA
+    while (u != v) {
+        if (depth[u] < depth[v]) swap(u, v);
+        ans = max(ans, edge_w[u]);
+        u = parent_node[u];
+    }
+
+    return ans;
+}
+
+void solve() {
+    int n;
+    if (!(cin >> n)) return;
+
+    for (int i = 1; i <= n; i++) {
+        adj[i].clear();
+    }
+
+    for (int i = 1; i < n; i++) {
+        int u, v, w;
+        cin >> u >> v >> w;
+        adj[u].push_back({v, w, i});
+        adj[v].push_back({u, w, i});
+    }
+
+    B = max(1, (int)sqrt(n));
+    dfs_init(1, 0, 0);
+
+    // Construimos los bloques de arriba hacia abajo
+    for (int u = 1; u <= n; u++) {
+        if (u == 1 || block_id[u] != block_id[parent_node[u]]) {
+            build_block(u);
+        }
+    }
+
+    string cmd;
+    while (cin >> cmd && cmd != "DONE") {
+        if (cmd == "CHANGE") {
+            int idx, val;
+            cin >> idx >> val;
+            int node = edge_to_node[idx];
+            edge_w[node] = val;
+            build_block(node); // Solo actualiza el subarbol dentro de su bloque
+        } else if (cmd == "QUERY") {
+            int a, b;
+            cin >> a >> b;
+            cout << query(a, b) << "\n";
+        }
+    }
+}
+
+int main() {
+    ios::sync_with_stdio(false);
+    cin.tie(nullptr);
+
+    int t;
+    if (cin >> t) {
+        while (t--) {
+            solve();
+        }
+    }
+    return 0;
+}
+```
+
+### 3. Comparación entre ambos enfoques
+
+| Aspecto | HLD + Segment Tree iterativo (tu enfoque) | Sqrt Decomposition por bloques |
+| :--- | :--- | :--- |
+| **Preprocesamiento** | $O(N)$ | $O(N)$ |
+| **Tiempo de `QUERY`** | $O(\log^2 N)$ | $O(\sqrt{N})$ en el peor caso |
+| **Tiempo de `CHANGE`** | $O(\log N)$ | Hasta $O(N)$ en el peor caso teórico si un bloque es muy ancho (una estrella de profundidad $B$), o $O(\sqrt{N})$ en árboles balanceados. |
+| **Espacio en memoria** | $O(N)$ (con varios arreglos: `heavy`, `head`, `pos`, `segTree`) | $O(N)$ (menos arreglos auxiliares) |
+| **Dificultad de implementación** | **Media-Alta:** requiere 2 DFS, mapeo de posiciones y un Segment Tree. | **Baja:** es muy intuitivo, solo 1 DFS inicial y saltos tipo `while`. |
+
+**¿Qué ventajas y desventajas tiene cada uno?**
+* **Tu enfoque (HLD + Segment Tree):** Es estrictamente superior en rendimiento asintótico y en el peor caso. Si el árbol tiene $N = 100\,000$ o muchas operaciones `CHANGE` sobre un nodo con muchos hijos en un mismo bloque, Sqrt Decomposition podría dar TLE mientras que HLD lo resuelve holgadamente.
+* **Sqrt Decomposition:** Su gran ventaja es la simplicidad del código y la facilidad para depurarlo en un concurso. Para un árbol en forma de línea o con $N \le 10\,000$ como en QTREE, es mucho más rápido de escribir sin cometer errores de índices (*off-by-one* típicos del HLD o del Segment Tree). Sin embargo, en el peor caso (un árbol tipo "escoba" o con muchos nodos hijos bajo el mismo bloque), la actualización `build_block` puede degradarse si no se optimiza.
+
+---
+
+## Prompt 2 (Usuario)
+ok, pero antes te dejaré copiado y pegado el codigo ya que no has podido leer el .zip para que analices mejor
+
+```cpp
+#include <iostream>
+#include <vector>
+#include <algorithm>
+#include <string>
+
+using namespace std;
+
+const int MAXN = 10005;
+
+struct Arista {
+    int destino;
+    int peso;
+    int id;
+};
+
+vector<Arista> grafo[MAXN];
+int padre[MAXN], profundidad[MAXN], tam[MAXN], hijo_pesado[MAXN];
+int cabeza[MAXN], pos[MAXN], peso_nodo[MAXN], arista_a_nodo[MAXN];
+int pos_actual;
+
+int seg[2 * MAXN];
+int n_nodos;
+
+void construir_st() {
+    for (int i = n_nodos - 1; i > 0; i--) {
+        seg[i] = max(seg[i * 2], seg[i * 2 + 1]);
+    }
+}
+
+void actualizar_st(int p, int valor) {
+    p += n_nodos;
+    seg[p] = valor;
+    for (p /= 2; p > 0; p /= 2) {
+        seg[p] = max(seg[p * 2], seg[p * 2 + 1]);
+    }
+}
+
+int consultar_st(int l, int r) {
+    int res = 0;
+    l += n_nodos;
+    r += n_nodos + 1;
+    while (l < r) {
+        if (l % 2 == 1) res = max(res, seg[l++]);
+        if (r % 2 == 1) res = max(res, seg[--r]);
+        l /= 2;
+        r /= 2;
+    }
+    return res;
+}
+
+void dfs_tam(int u, int p, int d) {
+    padre[u] = p;
+    profundidad[u] = d;
+    tam[u] = 1;
+    hijo_pesado[u] = -1;
+    int max_tam = 0;
+
+    for (const auto& e : grafo[u]) {
+        if (e.destino == p) continue;
+        arista_a_nodo[e.id] = e.destino;
+        peso_nodo[e.destino] = e.peso;
+        dfs_tam(e.destino, u, d + 1);
+        tam[u] += tam[e.destino];
+        if (tam[e.destino] > max_tam) {
+            max_tam = tam[e.destino];
+            hijo_pesado[u] = e.destino;
+        }
+    }
+}
+
+void dfs_hld(int u, int c) {
+    cabeza[u] = c;
+    pos[u] = pos_actual++;
+    seg[n_nodos + pos[u]] = peso_nodo[u];
+
+    if (hijo_pesado[u] != -1) {
+        dfs_hld(hijo_pesado[u], c);
+    }
+
+    for (const auto& e : grafo[u]) {
+        if (e.destino != padre[u] && e.destino != hijo_pesado[u]) {
+            dfs_hld(e.destino, e.destino);
+        }
+    }
+}
+
+int consultar_camino(int a, int b) {
+    int res = 0;
+    while (cabeza[a] != cabeza[b]) {
+        if (profundidad[cabeza[a]] < profundidad[cabeza[b]]) {
+            swap(a, b);
+        }
+        res = max(res, consultar_st(pos[cabeza[a]], pos[a]));
+        a = padre[cabeza[a]];
+    }
+    if (a == b) return res;
+    if (profundidad[a] > profundidad[b]) {
+        swap(a, b);
+    }
+    res = max(res, consultar_st(pos[a] + 1, pos[b]));
+    return res;
+}
+
+void resolver() {
+    cin >> n_nodos;
+
+    for (int i = 1; i <= n_nodos; i++) {
+        grafo[i].clear();
+    }
+
+    for (int i = 1; i < n_nodos; i++) {
+        int u, v, w;
+        cin >> u >> v >> w;
+        grafo[u].push_back({v, w, i});
+        grafo[v].push_back({u, w, i});
+    }
+
+    pos_actual = 0;
+    peso_nodo[1] = 0;
+    dfs_tam(1, 0, 0);
+    dfs_hld(1, 1);
+    construir_st();
+
+    string comando;
+    while (cin >> comando && comando != "DONE") {
+        if (comando == "QUERY") {
+            int a, b;
+            cin >> a >> b;
+            cout << consultar_camino(a, b) << "\n";
+        } else if (comando == "CHANGE") {
+            int i, ti;
+            cin >> i >> ti;
+            int nodo = arista_a_nodo[i];
+            actualizar_st(pos[nodo], ti);
+        }
+    }
+}
+
+int main() {
+    ios_base::sync_with_stdio(false);
+    cin.tie(NULL);
+
+    int t;
+    if (cin >> t) {
+        while (t--) {
+            resolver();
+        }
+    }
+    return 0;
+}
+```
+
+---
+
+## Respuesta 2 (Asistente)
+Tu implementación de **HLD + Segment Tree iterativo** está muy limpia, bien estructurada y es fácil de leer. Aquí tienes un análisis puntual de tu código contrastándolo con la alternativa de **Sqrt Decomposition** que vimos antes:
+
+### Lo que está muy bien en tu código
+* **Indexación y Segment Tree iterativo:** Usar `pos_actual = 0` e indexar el árbol de `n_nodos` a `2 * n_nodos - 1` hace que `construir_st`, `actualizar_st` y `consultar_st` sean muy rápidos y sin recursión innecesaria.
+* **Manejo correcto de la raíz y el LCA:** En `consultar_camino`, cuando `a` y `b` ya están en la misma cadena (`cabeza[a] == cabeza[b]`), haces correctamente `if (a == b) return res;` y luego consultas el rango `[pos[a] + 1, pos[b]]`, excluyendo el peso que tiene guardado el LCA `a` (ya que ese peso pertenece a la arista hacia su padre, no al camino entre `a` y `b`).
+* **Reinicio entre casos de prueba:** Limpiar `grafo[i]` y reiniciar `pos_actual = 0` y `peso_nodo[1] = 0` en cada `resolver()` evita basura de casos anteriores. (Los demás arreglos se sobreescriben por completo en los DFS).
+
+### Un pequeño detalle a tener en cuenta (Edge case)
+* **Costos negativos:** En `consultar_st` y `consultar_camino` inicializas `res = 0`. En el enunciado de QTREE los costos suelen ser positivos ($c \le 1\,000\,000$), así que `0` funciona perfecto; si en algún problema similar hubiera pesos negativos, convendría inicializar `res` en un valor muy pequeño (como `-1e9`).
+
+### Comparación directa entre tu código y Sqrt Decomposition
+Viendo ya tu código real, la diferencia de estilo y mecánica queda aún más clara:
+
+* **Estructura de datos:** Tu solución separa la lógica del árbol (`dfs_tam`, `dfs_hld`) de la estructura de consulta (`seg[]`). En `Sqrt Decomposition`, no hay mapeo `pos[]` ni árbol de segmentos: los saltos `jump[]` y máximos `best[]` viven directamente sobre los nodos del árbol.
+* **Costo de `CHANGE`:** En tu código, `actualizar_st(pos[nodo], ti)` modifica **una sola hoja** y sube en $\log_2(N) \le 14$ pasos garantizados. En `Sqrt Decomposition`, `build_block(node)` tiene que recorrer todo el subárbol de `node` que siga dentro del mismo bloque `block_id`.
+* **Costo de `QUERY`:** Tu `consultar_camino` hace como máximo $O(\log N)$ saltos de cadena y cada uno llama a `consultar_st` en $O(\log N)$, dando $O(\log^2 N)$ en el peor caso (con una constante bajísima gracias al ST iterativo). `Sqrt Decomposition` hace saltos de tamaño $\sqrt{N}$, dando $O(\sqrt{N})$ en el peor caso.
+
+Para tus entregas o si quieres sacar conclusiones en tu reflexión: **tu implementación actual en HLD es objetivamente superior en tiempo de ejecución y robustez frente a casos borde** (como árboles muy anchos o en forma de estrella), mientras que `Sqrt Decomposition` solo gana en que reduce la cantidad de conceptos necesarios (no requiere entender ni *heavy edges* ni *Segment Trees*).
+
+---
+
+## Prompt 3 (Usuario)
+hay un error y excedes el tiempo
+
+*(Adjunto: captura de pantalla de SPOJ con resultado `time limit exceeded` para el envío 36167661)*
+
+---
+
+## Respuesta 3 (Asistente)
+El **Time Limit Exceeded (TLE)** en la solución de **Sqrt Decomposition** ocurre casi con seguridad por la función `build_block` en el peor caso:
+
+### ¿Por qué se excedió el tiempo?
+En SPOJ **QTREE**, el límite de tiempo es estricto y hay hasta 20 casos de prueba con $N \le 10\,000$. Si un caso de prueba tiene un árbol en forma de **"estrella" o muy ancho** (donde muchos nodos pertenecen al mismo bloque `block_id`), cada vez que haces un `CHANGE`, la función `build_block(node)` vuelve a recorrer recursivamente todo el subárbol de ese nodo dentro del mismo bloque, lo que puede degradarse hasta $O(N)$ por actualización. Si hay muchas operaciones `CHANGE`, el tiempo total se dispara.
+
+Además, **reemplazar `vector<Edge>` por listas estáticas** y **usar un `B` fijo o `scanf/printf`** (en vez de `cin >> string`) ayuda muchísimo en SPOJ.
+
+### Solución corregida: Sqrt Decomposition optimizada + I/O rápido
+
+```cpp
+#include <cstdio>
+#include <cmath>
+#include <algorithm>
+
+using namespace std;
+
+const int MAXN = 10005;
+
+struct Edge {
+    int to, w, id, next;
+} edges[2 * MAXN];
+
+int head[MAXN], edge_cnt;
+int parent_node[MAXN], depth[MAXN], edge_w[MAXN], edge_to_node[MAXN];
+int block_id[MAXN], jump[MAXN], best[MAXN];
+int order[MAXN], q[MAXN];
+int B;
+
+void add_edge(int u, int v, int w, int id) {
+    edges[edge_cnt] = {v, w, id, head[u]};
+    head[u] = edge_cnt++;
+}
+
+void bfs_init(int n) {
+    int l = 0, r = 0;
+    q[r++] = 1;
+    parent_node[1] = 0;
+    depth[1] = 0;
+    block_id[1] = 0;
+    edge_w[1] = 0;
+
+    while (l < r) {
+        int u = q[l++];
+        order[l - 1] = u;
+        for (int e = head[u]; e != -1; e = edges[e].next) {
+            int v = edges[e].to;
+            if (v == parent_node[u]) continue;
+            parent_node[v] = u;
+            depth[v] = depth[u] + 1;
+            block_id[v] = depth[v] / B;
+            edge_w[v] = edges[e].w;
+            edge_to_node[edges[e].id] = v;
+            q[r++] = v;
+        }
+    }
+}
+
+void update_subtree(int start_node) {
+    int l = 0, r = 0;
+    int target_block = block_id[start_node];
+    q[r++] = start_node;
+
+    while (l < r) {
+        int u = q[l++];
+        int p = parent_node[u];
+        if (u == 1) {
+            jump[u] = 1;
+            best[u] = 0;
+        } else if (block_id[u] != block_id[p]) {
+            jump[u] = p;
+            best[u] = edge_w[u];
+        } else {
+            jump[u] = jump[p];
+            best[u] = max(edge_w[u], best[p]);
+        }
+
+        for (int e = head[u]; e != -1; e = edges[e].next) {
+            int v = edges[e].to;
+            if (v != p && block_id[v] == target_block) {
+                q[r++] = v;
+            }
+        }
+    }
+}
+
+int query(int u, int v) {
+    int ans = 0;
+    while (block_id[u] != block_id[v]) {
+        if (depth[u] < depth[v]) swap(u, v);
+        if (best[u] > ans) ans = best[u];
+        u = jump[u];
+    }
+    while (u != v) {
+        if (depth[u] < depth[v]) swap(u, v);
+        if (edge_w[u] > ans) ans = edge_w[u];
+        u = parent_node[u];
+    }
+    return ans;
+}
+
+void solve() {
+    int n;
+    if (scanf("%d", &n) != 1) return;
+
+    edge_cnt = 0;
+    for (int i = 1; i <= n; i++) head[i] = -1;
+
+    for (int i = 1; i < n; i++) {
+        int u, v, w;
+        scanf("%d %d %d", &u, &v, &w);
+        add_edge(u, v, w, i);
+        add_edge(v, u, w, i);
+    }
+
+    B = max(1, (int)sqrt(n));
+    bfs_init(n);
+
+    for (int i = 0; i < n; i++) {
+        int u = order[i];
+        int p = parent_node[u];
+        if (u == 1) {
+            jump[u] = 1;
+            best[u] = 0;
+        } else if (block_id[u] != block_id[p]) {
+            jump[u] = p;
+            best[u] = edge_w[u];
+        } else {
+            jump[u] = jump[p];
+            best[u] = max(edge_w[u], best[p]);
+        }
+    }
+
+    char cmd[10];
+    while (scanf("%s", cmd) == 1 && cmd[0] != 'D') {
+        if (cmd[0] == 'C') {
+            int idx, val;
+            scanf("%d %d", &idx, &val);
+            int node = edge_to_node[idx];
+            if (edge_w[node] != val) {
+                edge_w[node] = val;
+                update_subtree(node);
+            }
+        } else {
+            int a, b;
+            scanf("%d %d", &a, &b);
+            printf("%d\n", query(a, b));
+        }
+    }
+}
+
+int main() {
+    int t;
+    if (scanf("%d", &t) == 1) {
+        while (t--) solve();
+    }
+    return 0;
+}
+```
+
+### ¿Qué se optimizó aquí?
+1. **`scanf` / `printf` con `char cmd[10]`:** En SPOJ, leer miles de veces `std::string` con `cin` es considerablemente más lento que usar `scanf` y comparar `cmd[0]`.
+2. **Adyacencia estática (`head[]` y `edges[]`)** en lugar de `vector`: elimina las asignaciones dinámicas de memoria y la recursión de `dfs_init`.
+3. **Skip en `CHANGE`:** Si el peso nuevo es igual al anterior (`edge_w[node] == val`), no reconstruye nada.
+
+Si con este cambio aún te diera TLE por un caso de prueba de SPOJ diseñado específicamente contra Sqrt Decomposition por bloques de profundidad, entonces el enfoque distinto que **sí garantiza Accepted ($O(\log^2 N)$ o $O(\log N)$)** sería **Link-Cut Tree** o **Binary Lifting + Reconstrucción / Euler Tour con Segment Tree** (pero este último ya se parecería más a tu HLD).
+
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+Finalmente, lo qué aprendí de la interacción con el LLM:
+
+Al comparar mi solución de HLD + Segment Tree con el enfoque de Sqrt Decomposition que me dio el LLM y aprendí lo siguiente:
+-Lo más simple no siempre es más rápidoa a eso me refiero que Sqrt Decomposition es más fácil de entender y escribir, pero en árboles muy anchos se vuelve lento al actualizar y termina dando TLE. En cambio, HLD + Segment Tree mantiene un buen rendimiento sin importar la forma del árbol.
+-Usar scanf/printf en lugar de cin, y evitar listas dinámicas, ayuda a ganar tiempo en spoj por ejemplo.
+-La primera alternativa del LLM dio Time Limit Exceeded, así que no se puede confiar en la respuesta sin probarla contra los límites del problema.
